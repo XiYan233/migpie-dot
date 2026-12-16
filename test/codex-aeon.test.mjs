@@ -113,6 +113,9 @@ function makeMockAsbFetch({ replyChunks = ["PO", "NG"], reasoningChunks = ["thin
     }
 
     if (body.method === RPC_METHODS.ADD_USER_MESSAGE) {
+      if (Object.hasOwn(body.request, "multiAgentMode")) {
+        return new Response("invalid protobuf request: unrecognized field name 'multiAgentMode'", { status: 400 })
+      }
       return Response.json({
         turn: { id: "turn-1", status: "TURN_STATUS_IN_PROGRESS" },
         admissionOutcome: "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED",
@@ -279,7 +282,6 @@ test("executeProtocolRequest streams OpenAI Responses SSE from aeon_child Attach
   assert.equal(calls[2].method, RPC_METHODS.ADD_USER_MESSAGE)
   assert.equal(calls[2].request.model, "gpt-6.2-astra")
   assert.equal(calls[2].request.effort, "max")
-  assert.deepEqual(calls[2].request.multiAgentMode, { custom: "v2" })
   assert.deepEqual(calls[2].request.serviceTier, { string: "fast" })
 })
 
@@ -610,7 +612,6 @@ test("Chat Completions, Responses, and Anthropic native dynamicTools + RespondSe
     assert.equal(calls.filter((c) => c.method === RPC_METHODS.PREWARM).length, 1)
     const addCalls = calls.filter((c) => c.method === RPC_METHODS.ADD_USER_MESSAGE)
     assert.equal(addCalls.length, 2)
-    assert.deepEqual(addCalls[1].request.multiAgentMode, { custom: "v2" })
     assert.equal(addCalls[1].request.input.values[0].text.text, "Create the script")
   }
 })
@@ -863,7 +864,6 @@ test("Dot delegation uses native activity, file snapshots, follow-ups and an aut
     assert.deepEqual(result.changes, [])
     const sent = calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE)
     assert.equal(sent.request.effort, "ultra")
-    assert.deepEqual(sent.request.multiAgentMode, { custom: "v2" })
     assert.match(JSON.stringify(sent.request), /private-file-text/)
     assert.equal(sent.request.outputSchema, undefined)
     replyChunks[0] = JSON.stringify({ summary: "Fixed", changes: [{ name: "add.js", content: "a+b" }] })
@@ -1015,14 +1015,17 @@ test("Local gateway HTTP server serves UI, /v1/models, /v1/responses, /v1/chat/c
     const savedJson = await saveTier.json()
     assert.equal(savedJson.state.defaultServiceTier, "fast")
 
-    const probeRes = await fetch(`${base}/api/ui/detect-protocol`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-UI-Token": gw.uiToken },
-      body: JSON.stringify({ model: "gpt-6.2-astra", effort: "low" }),
-    })
-    assert.equal(probeRes.status, 200)
-    const probeJson = await probeRes.json()
-    assert.equal(probeJson.appliedServiceTier, "fast")
+    for (const { id } of [...DEFAULT_MODELS, ...DEFAULT_IMAGE_MODELS]) {
+      const probeRes = await fetch(`${base}/api/ui/detect-protocol`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-UI-Token": gw.uiToken },
+        body: JSON.stringify({ model: id, effort: "low" }),
+      })
+      const probeJson = await probeRes.json()
+      assert.equal(probeRes.status, 200, `${id}: ${probeJson.error}`)
+      assert.equal(probeJson.reply, "PONG")
+      assert.equal(probeJson.appliedServiceTier, "fast")
+    }
   } finally {
     gw.server.close()
     fs.rmSync(tmpDir, { recursive: true, force: true })
